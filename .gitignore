@@ -1,0 +1,19 @@
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*credentials*.json
+
+# Local Test Payloads & Audit Reports
+test-payloads/
+reports/
+tier-audit-*.json
+tier-audit-*.md
+
+# OS & Editor Files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

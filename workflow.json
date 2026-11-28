@@ -1,0 +1,407 @@
+{
+  "name": "n8n-hubspot-marketing-contact-tier-billing-optimizer",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## 1. Pre-Cutoff Audit Triggers\n- Runs on schedule (such as ahead of monthly billing cutoffs), manually, or via Webhook.\n- Defaults to `dry_run: true` so live `hs_marketable_status` mutations require explicit confirmation.",
+        "height": 220,
+        "width": 470,
+        "color": 4
+      },
+      "id": "note-tier-triggers-01",
+      "name": "Sticky Note - Triggers",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        160,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "hours",
+              "hoursInterval": 24
+            }
+          ]
+        }
+      },
+      "id": "trigger-tier-schedule-01",
+      "name": "Scheduled Billing Audit Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        200,
+        340
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "trigger-tier-manual-01",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        200,
+        500
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "hubspot-marketing-contact-tier-optimizer",
+        "responseMode": "lastNode",
+        "options": {}
+      },
+      "id": "trigger-tier-webhook-01",
+      "name": "Webhook Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        200,
+        660
+      ],
+      "webhookId": "hubspot-tier-optimizer-webhook"
+    },
+    {
+      "parameters": {
+        "jsCode": "const raw = $input.first().json.body || $input.first().json || {};\nconst dryRun = raw.dry_run !== undefined ? Boolean(raw.dry_run) : true;\nconst tierLimit = Math.max(100, Number(raw.marketing_contact_tier_limit ?? 10000));\nconst overageBufferPct = Math.max(0, Math.min(50, Number(raw.overage_safety_buffer_pct ?? 5)));\nconst inactiveDaysThreshold = Math.max(7, Number(raw.inactive_days_threshold ?? 180));\nconst batchSize = Math.max(1, Math.min(100, Number(raw.update_batch_size ?? 25)));\nconst maxCandidates = Math.max(1, Math.min(2000, Number(raw.max_candidates_per_run ?? 250)));\nconst cutoffIso = String(raw.billing_cutoff_iso || new Date().toISOString());\nconst cutoffMs = Date.parse(cutoffIso) || Date.now();\nconst staleCutoffMs = cutoffMs - inactiveDaysThreshold * 24 * 60 * 60 * 1000;\n\nconst disqualifiedStatuses = Array.isArray(raw.disqualified_lead_statuses) && raw.disqualified_lead_statuses.length > 0\n  ? raw.disqualified_lead_statuses.map(s => String(s).toUpperCase())\n  : ['UNQUALIFIED', 'BAD_DATA', 'DISQUALIFIED', 'CHURNED'];\n\nconst protectedEmailDomains = Array.isArray(raw.protected_email_domains)\n  ? raw.protected_email_domains.map(d => String(d).toLowerCase().replace(/^@/, ''))\n  : ['example.org'];\n\nreturn [{\n  json: {\n    dry_run: dryRun,\n    marketing_contact_tier_limit: tierLimit,\n    overage_safety_buffer_pct: overageBufferPct,\n    effective_target_cap: Math.floor(tierLimit * (1 - overageBufferPct / 100)),\n    inactive_days_threshold: inactiveDaysThreshold,\n    stale_cutoff_iso: new Date(staleCutoffMs).toISOString(),\n    stale_cutoff_ms: staleCutoffMs,\n    billing_cutoff_iso: new Date(cutoffMs).toISOString(),\n    update_batch_size: batchSize,\n    max_candidates_per_run: maxCandidates,\n    disqualified_lead_statuses: disqualifiedStatuses,\n    protected_email_domains: protectedEmailDomains,\n    target_non_marketing_value: String(raw.target_non_marketing_value || 'false')\n  }\n}];"
+      },
+      "id": "code-tier-normalize-01",
+      "name": "Normalize Tier Audit Config",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        460,
+        500
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## 2. Marketing Contact Search & Candidate Scoring\n- Queries HubSpot CRM v3 Contact Search API for currently marketable contacts (`hs_marketable_status = true`).\n- Evaluates hard bounce, unengaged/stale recency, and disqualified lead status rules while respecting safety buffers and protected domains.",
+        "height": 220,
+        "width": 740,
+        "color": 6
+      },
+      "id": "note-tier-audit-02",
+      "name": "Sticky Note - Search & Score",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        700,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.hubapi.com/crm/v3/objects/contacts/search",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "hubspotAppToken",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ filterGroups: [{ filters: [{ propertyName: 'hs_marketable_status', operator: 'EQ', value: 'true' }] }], properties: ['email', 'firstname', 'lastname', 'hs_marketable_status', 'hs_email_bounce', 'hs_email_hard_bounce_reason', 'hs_lead_status', 'notes_last_updated', 'lastmodifieddate', 'createdate'], limit: Math.min(200, $('Normalize Tier Audit Config').first().json.max_candidates_per_run) }) }}",
+        "options": {}
+      },
+      "id": "http-tier-search-contacts-01",
+      "name": "Search Marketable Contacts",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        740,
+        500
+      ],
+      "continueOnFail": true,
+      "credentials": {
+        "hubspotAppToken": {
+          "id": "YOUR_HUBSPOT_CREDENTIAL_ID",
+          "name": "YOUR_HUBSPOT_CREDENTIAL"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const cfg = $('Normalize Tier Audit Config').first().json;\nconst searchResp = $input.first().json;\n\nif (searchResp?.error) {\n  return [{\n    json: {\n      audit_error: true,\n      error_message: String(searchResp.error.message || searchResp.message || 'HubSpot contact search failed'),\n      dry_run: cfg.dry_run,\n      marketing_contact_tier_limit: cfg.marketing_contact_tier_limit,\n      effective_target_cap: cfg.effective_target_cap,\n      current_marketable_count: 0,\n      eligible_count: 0,\n      eligible_contacts: [],\n      skipped_protected_count: 0,\n      markdown_report: `# HubSpot Marketing Tier Audit (ERROR)\\n\\n- **Reason:** ${String(searchResp.error.message || searchResp.message || 'HubSpot contact search failed')}`\n    }\n  }];\n}\n\nconst results = Array.isArray(searchResp?.results) ? searchResp.results : [];\nconst totalSearchHits = Number(searchResp?.total ?? results.length);\nconst currentMarketableCount = Math.max(totalSearchHits, results.length);\nconst overageCount = Math.max(0, currentMarketableCount - cfg.effective_target_cap);\n\nconst eligible = [];\nlet skippedProtected = 0;\n\nfor (const contact of results) {\n  const props = contact?.properties || {};\n  const email = String(props.email || '').trim();\n  const domain = email.includes('@') ? email.split('@')[1].toLowerCase() : '';\n\n  if (domain && cfg.protected_email_domains.includes(domain)) {\n    skippedProtected += 1;\n    continue;\n  }\n\n  const reasons = [];\n  const hardBounceVal = String(props.hs_email_bounce || '').toLowerCase();\n  const bounceReason = String(props.hs_email_hard_bounce_reason || '').trim();\n  if (hardBounceVal === 'true' || hardBounceVal === '1' || bounceReason.length > 0) {\n    reasons.push('HARD_BOUNCE');\n  }\n\n  const leadStatus = String(props.hs_lead_status || '').trim().toUpperCase();\n  if (leadStatus && cfg.disqualified_lead_statuses.includes(leadStatus)) {\n    reasons.push(`DISQUALIFIED_STATUS:${leadStatus}`);\n  }\n\n  const activityRaw = props.notes_last_updated || props.lastmodifieddate || props.createdate || '';\n  const activityMs = Date.parse(String(activityRaw));\n  if (!Number.isNaN(activityMs) && activityMs < cfg.stale_cutoff_ms) {\n    reasons.push(`UNENGAGED_OVER_${cfg.inactive_days_threshold}D`);\n  }\n\n  if (reasons.length > 0) {\n    eligible.push({\n      id: String(contact.id),\n      email: email || `contact_${contact.id}@example.invalid`,\n      reasons,\n      current_hs_marketable_status: String(props.hs_marketable_status ?? 'true'),\n      target_hs_marketable_status: cfg.target_non_marketing_value\n    });\n  }\n}\n\nconst cappedEligible = eligible.slice(0, cfg.max_candidates_per_run);\nconst projectedPostCount = Math.max(0, currentMarketableCount - (cfg.dry_run ? 0 : cappedEligible.length));\nconst reportLines = [\n  `# HubSpot Marketing Tier Billing Audit (${cfg.dry_run ? 'DRY_RUN' : 'LIVE_READY'})`,\n  ``,\n  `- **Billing Cutoff Reference:** ${cfg.billing_cutoff_iso}`,\n  `- **Tier Limit:** ${cfg.marketing_contact_tier_limit} | **Safety Buffer:** ${cfg.overage_safety_buffer_pct}% | **Target Cap:** ${cfg.effective_target_cap}`,\n  `- **Observed Marketable Contacts:** ${currentMarketableCount} (Estimated Overage Above Target Cap: ${overageCount})`,\n  `- **Eligible Non-Marketing Candidates:** ${cappedEligible.length} (Skipped Protected Domain: ${skippedProtected})`,\n  `- **Dry Run Mode:** ${cfg.dry_run}`,\n  `- **Projected Marketable Count After Run:** ${projectedPostCount}`,\n  ``,\n  `## Candidate Breakdown`,\n  ...(cappedEligible.length === 0\n    ? ['- No eligible contacts matched bounce, disqualified status, or inactivity criteria.']\n    : cappedEligible.slice(0, 15).map(c => `- \\\\`${c.id}\\\\` (\\\\`${c.email}\\\\`) -> \\\\`hs_marketable_status=${c.target_hs_marketable_status}\\\\` [${c.reasons.join(', ')}]`))\n];\n\nreturn [{\n  json: {\n    audit_error: false,\n    dry_run: cfg.dry_run,\n    update_batch_size: cfg.update_batch_size,\n    marketing_contact_tier_limit: cfg.marketing_contact_tier_limit,\n    effective_target_cap: cfg.effective_target_cap,\n    current_marketable_count: currentMarketableCount,\n    estimated_overage_above_target: overageCount,\n    eligible_count: cappedEligible.length,\n    eligible_contacts: cappedEligible,\n    skipped_protected_count: skippedProtected,\n    projected_marketable_count: projectedPostCount,\n    markdown_report: reportLines.join('\\n')\n  }\n}];"
+      },
+      "id": "code-tier-evaluate-01",
+      "name": "Evaluate Tier Candidates",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        980,
+        500
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## 3. Live Mutation Safety Gate & Batched Update\n- When `dry_run` is `false` and eligible contacts exist, updates `hs_marketable_status` in safe batches.\n- When `dry_run` is `true`, skips HubSpot writes and emits the full audit preview.",
+        "height": 220,
+        "width": 760,
+        "color": 5
+      },
+      "id": "note-tier-gate-03",
+      "name": "Sticky Note - Gate & Batch Update",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        1200,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "cond-dry-run-false-01",
+              "leftValue": "={{ $json.dry_run }}",
+              "rightValue": false,
+              "operator": {
+                "type": "boolean",
+                "operation": "equals"
+              }
+            },
+            {
+              "id": "cond-has-candidates-01",
+              "leftValue": "={{ $json.eligible_count }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "if-tier-live-gate-01",
+      "name": "Is Live Write Enabled?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1220,
+        500
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const audit = $input.first().json;\nconst contacts = Array.isArray(audit.eligible_contacts) ? audit.eligible_contacts : [];\nconst batchSize = Math.max(1, Number(audit.update_batch_size || 25));\nconst batches = [];\n\nfor (let i = 0; i < contacts.length; i += batchSize) {\n  const chunk = contacts.slice(i, i + batchSize);\n  batches.push({\n    json: {\n      batch_index: Math.floor(i / batchSize) + 1,\n      batch_size: chunk.length,\n      inputs: chunk.map(c => ({\n        id: c.id,\n        properties: {\n          hs_marketable_status: c.target_hs_marketable_status\n        }\n      }))\n    }\n  });\n}\n\nreturn batches;"
+      },
+      "id": "code-tier-build-batches-01",
+      "name": "Build Update Batches",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1460,
+        420
+      ]
+    },
+    {
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
+      },
+      "id": "batch-tier-update-01",
+      "name": "Iterate Update Batches",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        1680,
+        420
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.hubapi.com/crm/v3/objects/contacts/batch/update",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "hubspotAppToken",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ inputs: $json.inputs }) }}",
+        "options": {}
+      },
+      "id": "http-tier-batch-update-01",
+      "name": "Batch Update Non-Marketing Status",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1900,
+        420
+      ],
+      "continueOnFail": true,
+      "credentials": {
+        "hubspotAppToken": {
+          "id": "YOUR_HUBSPOT_CREDENTIAL_ID",
+          "name": "YOUR_HUBSPOT_CREDENTIAL"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const audit = $('Evaluate Tier Candidates').first().json;\nconst batchResponses = $input.all().map(i => i.json);\nconst succeededBatches = batchResponses.filter(r => !r?.error).length;\nconst failedBatches = batchResponses.filter(r => r?.error);\nconst updatedContactsCount = audit.dry_run\n  ? 0\n  : Math.max(0, audit.eligible_count - (failedBatches.length * Number(audit.update_batch_size || 25)));\n\nreturn [{\n  json: {\n    ...audit,\n    mode: audit.dry_run ? 'DRY_RUN' : 'LIVE_MUTATION',\n    updated_contacts_count: updatedContactsCount,\n    succeeded_batches: succeededBatches,\n    failed_batches_count: failedBatches.length,\n    batch_errors: failedBatches\n  }\n}];"
+      },
+      "id": "code-tier-final-summary-01",
+      "name": "Final Tier Audit Summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1900,
+        620
+      ]
+    }
+  ],
+  "connections": {
+    "Scheduled Billing Audit Trigger": {
+      "main": [
+        [
+          {
+            "node": "Normalize Tier Audit Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Manual Trigger": {
+      "main": [
+        [
+          {
+            "node": "Normalize Tier Audit Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Webhook Trigger": {
+      "main": [
+        [
+          {
+            "node": "Normalize Tier Audit Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Tier Audit Config": {
+      "main": [
+        [
+          {
+            "node": "Search Marketable Contacts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Search Marketable Contacts": {
+      "main": [
+        [
+          {
+            "node": "Evaluate Tier Candidates",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Evaluate Tier Candidates": {
+      "main": [
+        [
+          {
+            "node": "Is Live Write Enabled?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Live Write Enabled?": {
+      "main": [
+        [
+          {
+            "node": "Build Update Batches",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Final Tier Audit Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Update Batches": {
+      "main": [
+        [
+          {
+            "node": "Iterate Update Batches",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Iterate Update Batches": {
+      "main": [
+        [
+          {
+            "node": "Final Tier Audit Summary",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Batch Update Non-Marketing Status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Batch Update Non-Marketing Status": {
+      "main": [
+        [
+          {
+            "node": "Iterate Update Batches",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "meta": {
+    "templateCredsSetupCompleted": false
+  },
+  "tags": [
+    {
+      "name": "HubSpot"
+    },
+    {
+      "name": "RevOps"
+    },
+    {
+      "name": "Billing-Optimization"
+    }
+  ]
+}
