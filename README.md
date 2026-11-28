@@ -41,6 +41,8 @@ HubSpot marketing contact tiers scale in discrete blocks, so a sudden accumulati
 
 ## Architecture & Node Breakdown
 
+![Workflow Overview](assets/workflow-overview.png)
+
 ```mermaid
 flowchart TD
     T1["Scheduled Billing Audit Trigger"] --> NC["Normalize Tier Audit Config"]
